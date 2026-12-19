@@ -1,0 +1,270 @@
+
+SELECT *
+FROM workspace._brighttv_case_study.brighttv_user_profiles;
+
+-- Amend Null
+SELECT
+COALESCE(CAST(DAYOFWEEK(FROM_UTC_TIMESTAMP(RecordDate2, 'Africa/Johannesburg')) AS STRING), 'No Activity') AS day_num,
+COALESCE(DATE_FORMAT(FROM_UTC_TIMESTAMP(RecordDate2, 'Africa/Johannesburg'), 'EEEE'), 'No Activity') AS day_of_week
+FROM workspace.default.brighttv_viewership;
+
+  -- Convert UTC to South Africa Standard Time (SAST)
+SELECT
+    RecordDate2 AS utc_time,
+    RecordDate2::timestamp + INTERVAL '2 hours' AS sa_time
+FROM workspace.default.brighttv_viewership;
+
+ --  Topic 1: User and Usage Trends
+--A. Peak Viewing Hours & Dayparts (SAST)
+SELECT
+    hour_of_day,
+    daypart,
+    COUNT(*) AS total_sessions,
+    SUM(CASE WHEN duration_mins >= 5 THEN 1 ELSE 0 END) AS engaged_sessions,
+    ROUND(SUM(duration_mins) / 60.0, 2) AS total_watch_hours,
+    ROUND(AVG(CASE WHEN duration_secs > 0 THEN duration_mins END), 2) AS avg_session_mins
+FROM (
+    SELECT
+        HOUR(FROM_UTC_TIMESTAMP(RecordDate2, 'Africa/Johannesburg')) AS hour_of_day,
+        CASE
+            WHEN HOUR(FROM_UTC_TIMESTAMP(RecordDate2, 'Africa/Johannesburg')) < 6 THEN 'Early Morning (00-05)'
+            WHEN HOUR(FROM_UTC_TIMESTAMP(RecordDate2, 'Africa/Johannesburg')) < 12 THEN 'Morning (06-11)'
+            WHEN HOUR(FROM_UTC_TIMESTAMP(RecordDate2, 'Africa/Johannesburg')) < 18 THEN 'Afternoon (12-17)'
+            WHEN HOUR(FROM_UTC_TIMESTAMP(RecordDate2, 'Africa/Johannesburg')) < 22 THEN 'Evening (18-21)'
+            ELSE 'Late Night (22-23)'
+        END AS daypart,
+        ROUND((HOUR(`Duration 2`) * 3600 + MINUTE(`Duration 2`) * 60 + SECOND(`Duration 2`)) / 60.0, 2) AS duration_mins,
+        HOUR(`Duration 2`) * 3600 + MINUTE(`Duration 2`) * 60 + SECOND(`Duration 2`) AS duration_secs
+    FROM workspace.default.brighttv_viewership
+)
+GROUP BY hour_of_day, daypart
+ORDER BY hour_of_day;
+
+--B. Channel Performance & Stickiness
+ SELECT
+    channel_name,
+    COUNT(*) AS total_sessions,
+    COUNT(DISTINCT subscriber_id) AS unique_viewers,
+    ROUND(SUM(duration_minutes) / 60.0, 2) AS total_watch_hours,
+    ROUND(AVG(CASE WHEN duration_seconds > 0 THEN duration_minutes END), 2) AS avg_session_mins
+FROM (
+    SELECT
+        Channel2 AS channel_name,
+        UserID0 AS subscriber_id,
+        ROUND((HOUR(`Duration 2`) * 3600 + MINUTE(`Duration 2`) * 60 + SECOND(`Duration 2`)) / 60.0, 2) AS duration_minutes,
+        HOUR(`Duration 2`) * 3600 + MINUTE(`Duration 2`) * 60 + SECOND(`Duration 2`) AS duration_seconds
+    FROM workspace.default.brighttv_viewership
+)
+GROUP BY channel_name
+ORDER BY total_watch_hours DESC;
+ 
+-- Topic 2:  Factors Influencing Consumption
+-- A. Geographic & Demographic Drivers (Province, Age, Gender)
+
+SELECT
+    province,
+    age_group,
+    gender,
+    race,
+    COUNT(DISTINCT subscriber_id) AS active_subscribers,
+    COUNT(*) AS total_sessions,
+    ROUND(SUM(duration_minutes) / 60.0, 2) AS total_watch_hours,
+    ROUND(AVG(CASE WHEN duration_seconds > 0 THEN duration_minutes END), 2) AS avg_session_mins
+FROM (
+    SELECT
+        CASE
+            WHEN u.Province IS NULL OR TRIM(u.Province) IN ('', 'None', 'null', 'NULL') THEN 'Not Specified'
+            ELSE TRIM(u.Province)
+        END AS province,
+        CASE
+            WHEN u.Gender IS NULL OR TRIM(u.Gender) IN ('', 'None', 'null', 'NULL') THEN 'Not Specified'
+            ELSE INITCAP(TRIM(u.Gender))
+        END AS gender,
+        CASE
+            WHEN u.Race IS NULL OR TRIM(u.Race) IN ('', 'None', 'null', 'NULL') THEN 'Not Specified'
+            WHEN LOWER(TRIM(u.Race)) = 'indian_asian' THEN 'Indian / Asian'
+            ELSE INITCAP(TRIM(u.Race))
+        END AS race,
+        CASE
+            WHEN u.Age IS NULL OR u.Age <= 0 OR u.Age > 100 THEN 'Not Specified'
+            WHEN u.Age < 18 THEN 'Under 18'
+            WHEN u.Age BETWEEN 18 AND 24 THEN '18-24'
+            WHEN u.Age BETWEEN 25 AND 34 THEN '25-34'
+            WHEN u.Age BETWEEN 35 AND 44 THEN '35-44'
+            WHEN u.Age BETWEEN 45 AND 54 THEN '45-54'
+            ELSE '55+'
+        END AS age_group,
+        t.UserID0 AS subscriber_id,
+        ROUND((HOUR(t.`Duration 2`) * 3600 + MINUTE(t.`Duration 2`) * 60 + SECOND(t.`Duration 2`)) / 60.0, 2) AS duration_minutes,
+        HOUR(t.`Duration 2`) * 3600 + MINUTE(t.`Duration 2`) * 60 + SECOND(t.`Duration 2`) AS duration_seconds
+    FROM workspace.default.brighttv_viewership t
+    LEFT JOIN workspace._brighttv_case_study.brighttv_user_profiles u
+        ON t.UserID0 = u.UserID
+)
+GROUP BY province, age_group, gender, race
+ORDER BY total_watch_hours DESC;
+
+
+-- B. Live Events vs. Evergreen Content Impact
+SELECT
+    CASE
+        WHEN channel_name IN ('ICC Cricket World Cup 2011', 'SuperSport Live Events', 'Live on SuperSport', 'Wimbledon', 'DStv Events 1')
+            THEN 'Live Sports & Events'
+        WHEN channel_name IN ('Channel O', 'Trace TV', 'MK')
+            THEN 'Music & Youth Culture'
+        WHEN channel_name IN ('Cartoon Network', 'Boomerang')
+            THEN 'Kids & Animation'
+        WHEN channel_name IN ('Africa Magic', 'kykNET', 'M-Net', 'Vuzu', 'E! Entertainment', 'SawSee')
+            THEN 'Drama, Movies & Lifestyle'
+        ELSE 'News & Sports Updates'
+    END AS content_genre,
+    COUNT(*) AS total_sessions,
+    ROUND(SUM(duration_minutes) / 60.0, 2) AS total_watch_hours,
+    ROUND(AVG(CASE WHEN duration_seconds > 0 THEN duration_minutes END), 2) AS avg_session_mins
+FROM (
+    SELECT
+        Channel2 AS channel_name,
+        ROUND((HOUR(`Duration 2`) * 3600 + MINUTE(`Duration 2`) * 60 + SECOND(`Duration 2`)) / 60.0, 2) AS duration_minutes,
+        HOUR(`Duration 2`) * 3600 + MINUTE(`Duration 2`) * 60 + SECOND(`Duration 2`) AS duration_seconds
+    FROM workspace.default.brighttv_viewership
+)
+GROUP BY content_genre
+ORDER BY total_watch_hours DESC;
+
+-- Topic 3:Identifying Low-Consumption Days & Content Gaps
+-- A. Consumption by Day of the Week (SAST)
+
+SELECT
+    day_num,
+    day_of_week,
+    COUNT(*) AS total_sessions,
+    COUNT(DISTINCT subscriber_id) AS active_subscribers,
+    ROUND(SUM(duration_minutes) / 60.0, 2) AS total_watch_hours,
+    ROUND(AVG(CASE WHEN duration_seconds > 0 THEN duration_minutes END), 2) AS avg_session_mins
+FROM (
+    SELECT
+        DAYOFWEEK(FROM_UTC_TIMESTAMP(RecordDate2, 'Africa/Johannesburg')) AS day_num, -- 1=Sun, 7=Sat
+        DATE_FORMAT(FROM_UTC_TIMESTAMP(RecordDate2, 'Africa/Johannesburg'), 'EEEE') AS day_of_week,
+        UserID0 AS subscriber_id,
+        ROUND((HOUR(`Duration 2`) * 3600 + MINUTE(`Duration 2`) * 60 + SECOND(`Duration 2`)) / 60.0, 2) AS duration_minutes,
+        HOUR(`Duration 2`) * 3600 + MINUTE(`Duration 2`) * 60 + SECOND(`Duration 2`) AS duration_seconds
+    FROM workspace.default.brighttv_viewership
+)
+GROUP BY day_num, day_of_week
+ORDER BY day_num;
+
+-- B. Channel Performance Specifically on Low-Consumption Days
+
+SELECT
+    day_of_week,
+    channel_name,
+    COUNT(*) AS total_sessions,
+    ROUND(SUM(duration_minutes) / 60.0, 2) AS total_watch_hours
+FROM (
+    SELECT
+        DATE_FORMAT(FROM_UTC_TIMESTAMP(RecordDate2, 'Africa/Johannesburg'), 'EEEE') AS day_of_week,
+        Channel2 AS channel_name,
+        ROUND((HOUR(`Duration 2`) * 3600 + MINUTE(`Duration 2`) * 60 + SECOND(`Duration 2`)) / 60.0, 2) AS duration_minutes
+    FROM workspace.default.brighttv_viewership
+)
+GROUP BY day_of_week, channel_name
+ORDER BY day_of_week, total_watch_hours DESC;
+
+
+
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+--Combine ALL Queries
+
+WITH base_sessions AS (
+    SELECT
+        t.UserID0 AS subscriber_id,
+       
+        -- Standardize channel naming so Pivot Tables don't split duplicates
+        CASE
+            WHEN LOWER(TRIM(t.Channel2)) = 'supersport live events' THEN 'SuperSport Live Events'
+            WHEN LOWER(TRIM(t.Channel2)) = 'sawsee' THEN 'SawSee'
+            ELSE COALESCE(NULLIF(NULLIF(TRIM(t.Channel2), ''), 'None'), 'Not Specified')
+        END AS channel_name,
+       
+        -- Convert UTC to SAST (Africa/Johannesburg)
+        FROM_UTC_TIMESTAMP(CAST(t.RecordDate2 AS TIMESTAMP), 'Africa/Johannesburg') AS sast_timestamp,
+       
+        -- Duration in seconds and minutes
+        (HOUR(t.`Duration 2`) * 3600 + MINUTE(t.`Duration 2`) * 60 + SECOND(t.`Duration 2`)) AS duration_secs,
+        ROUND((HOUR(t.`Duration 2`) * 3600 + MINUTE(t.`Duration 2`) * 60 + SECOND(t.`Duration 2`)) / 60.0, 2) AS duration_mins,
+       
+        -- User Profile Attributes: Converts NULL, empty spaces, and 'None' to 'Not Specified'
+        COALESCE(NULLIF(NULLIF(TRIM(u.Province), ''), 'None'), 'Not Specified') AS province,
+        COALESCE(NULLIF(NULLIF(TRIM(u.Gender), ''), 'None'), 'Not Specified') AS gender,
+        COALESCE(NULLIF(NULLIF(TRIM(u.Race), ''), 'None'), 'Not Specified') AS race,
+        u.Age AS raw_age
+    FROM workspace.default.brighttv_viewership AS t
+    LEFT JOIN workspace._brighttv_case_study.brighttv_user_profiles AS u
+        ON t.UserID0 = u.UserID
+)
+SELECT
+    subscriber_id,
+   
+    -- 1. Temporal Dimensions (SAST)
+    DATE(sast_timestamp) AS watch_date_sa,
+    DATE_FORMAT(sast_timestamp, 'EEEE') AS day_of_week,
+    DAYOFWEEK(sast_timestamp) AS day_num,
+    HOUR(sast_timestamp) AS hour_of_day,
+    CASE
+        WHEN HOUR(sast_timestamp) < 6 THEN 'Early Morning (00-05)'
+        WHEN HOUR(sast_timestamp) < 12 THEN 'Morning (06-11)'
+        WHEN HOUR(sast_timestamp) < 18 THEN 'Afternoon (12-17)'
+        WHEN HOUR(sast_timestamp) < 22 THEN 'Evening (18-21)'
+        ELSE 'Late Night (22-23)'
+    END AS daypart,
+   
+    -- 2. Channel & Content Genre Dimensions
+    channel_name,
+    CASE
+        WHEN LOWER(channel_name) IN ('icc cricket world cup 2011', 'supersport live events', 'live on supersport', 'wimbledon', 'dstv events 1')
+            THEN 'Live Sports & Events'
+        WHEN LOWER(channel_name) IN ('channel o', 'trace tv', 'mk')
+            THEN 'Music & Youth Culture'
+        WHEN LOWER(channel_name) IN ('cartoon network', 'boomerang')
+            THEN 'Kids & Animation'
+        WHEN LOWER(channel_name) IN ('africa magic', 'kyknet', 'm-net', 'vuzu', 'e! entertainment', 'sawsee')
+            THEN 'Drama, Movies & Lifestyle'
+        WHEN LOWER(channel_name) = 'break in transmission'
+            THEN 'Break in Transmission'
+        ELSE 'News & Sports Updates'
+    END AS content_genre,
+   
+    -- 3. Demographic Dimensions
+    province,
+    gender,
+    race,
+    CASE
+        WHEN raw_age IS NULL OR raw_age <= 0 OR raw_age > 100 THEN 'Not Specified'
+        WHEN raw_age < 18 THEN 'Under 18'
+        WHEN raw_age BETWEEN 18 AND 24 THEN '18-24'
+        WHEN raw_age BETWEEN 25 AND 34 THEN '25-34'
+        WHEN raw_age BETWEEN 35 AND 44 THEN '35-44'
+        WHEN raw_age BETWEEN 45 AND 54 THEN '45-54'
+        ELSE '55+'
+    END AS age_group,
+   
+    -- 4. Ready-to-Sum Pivot Table Metrics
+    1 AS session_count,
+    CASE WHEN duration_mins >= 5 THEN 1 ELSE 0 END AS engaged_session_count,
+    CASE WHEN duration_secs > 0 THEN 1 ELSE 0 END AS non_zero_session_count,
+    duration_secs,
+    duration_mins,
+    ROUND(duration_mins / 60.0, 4) AS watch_hours
+
+FROM base_sessions;
+
+
+
+
+
+
+
+ 	
+ 
+
